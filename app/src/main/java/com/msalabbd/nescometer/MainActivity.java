@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
@@ -27,11 +28,16 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
@@ -39,10 +45,18 @@ public class MainActivity extends Activity {
     public static final String KEY_METER = "meter_no";
     public static final String KEY_LIMIT = "alert_limit";
     public static final String KEY_LAST_BAL = "last_balance";
+    public static final String KEY_FIRST_BAL = "first_balance";
+    public static final String KEY_FIRST_TIME = "first_time";
+    public static final String KEY_DAILY_USAGE = "daily_usage_text";
+    public static final String KEY_CHARGES_JSON = "charges_json";
+    public static final String KEY_DAILY_JSON = "daily_json";
     public static final String DEFAULT_METER = "31011188512";
 
     private WebView webView;
-    private TextView tvInfo;
+    private TextView tvBalanceVal;
+    private TextView tvDailyVal;
+    private TextView tvChargeVal;
+    private TextView tvSubInfo;
     private SharedPreferences prefs;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -69,39 +83,58 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#121212"));
 
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setBackgroundColor(Color.parseColor("#1E1E1E"));
-        topBar.setPadding(24, 16, 24, 16);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        // Header Bar
+        LinearLayout headerBar = new LinearLayout(this);
+        headerBar.setOrientation(LinearLayout.HORIZONTAL);
+        headerBar.setBackgroundColor(Color.parseColor("#1A1A1A"));
+        headerBar.setPadding(24, 14, 24, 10);
+        headerBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        tvInfo = new TextView(this);
-        tvInfo.setTextColor(Color.parseColor("#E0E0E0"));
-        tvInfo.setTextSize(13);
-        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
-        tvInfo.setLayoutParams(infoParams);
-        updateTopInfo();
+        tvSubInfo = new TextView(this);
+        tvSubInfo.setTextColor(Color.parseColor("#B0BEC5"));
+        tvSubInfo.setTextSize(12);
+        tvSubInfo.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        Button btnCharges = createMiniButton("চার্জ ও হিসাব", "#2E3B4E");
+        btnCharges.setOnClickListener(v -> showChargesAndUsageDialog());
 
         Button btnSettings = createMiniButton("সেটিংস", "#2C2C2C");
+        LinearLayout.LayoutParams setParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setParams.setMargins(10, 0, 0, 0);
+        btnSettings.setLayoutParams(setParams);
         btnSettings.setOnClickListener(v -> showSettingsDialog());
 
-        Button btnRecharge = createMiniButton("রিচার্জ (bKash)", "#00796B");
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+        Button btnRecharge = createMiniButton("রিচার্জ", "#00796B");
+        LinearLayout.LayoutParams recParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        btnParams.setMargins(14, 0, 0, 0);
-        btnRecharge.setLayoutParams(btnParams);
+        recParams.setMargins(10, 0, 0, 0);
+        btnRecharge.setLayoutParams(recParams);
         btnRecharge.setOnClickListener(v -> copyAndOpenBkash());
 
-        topBar.addView(tvInfo);
-        topBar.addView(btnSettings);
-        topBar.addView(btnRecharge);
+        headerBar.addView(tvSubInfo);
+        headerBar.addView(btnCharges);
+        headerBar.addView(btnSettings);
+        headerBar.addView(btnRecharge);
 
+        // 3-Column Summary Dashboard (Balance | Daily Usage | Charges)
+        LinearLayout statsRow = new LinearLayout(this);
+        statsRow.setOrientation(LinearLayout.HORIZONTAL);
+        statsRow.setBackgroundColor(Color.parseColor("#1E1E1E"));
+        statsRow.setPadding(16, 12, 16, 14);
+
+        tvBalanceVal = createStatCard(statsRow, "বর্তমান ব্যালেন্স", "#4DB6AC");
+        tvDailyVal = createStatCard(statsRow, "দৈনিক ব্যবহার", "#FFB74D");
+        tvChargeVal = createStatCard(statsRow, "সর্বশেষ চার্জ", "#E57373");
+
+        updateDashboardUI();
+
+        // WebView Setup
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#121212"));
-        LinearLayout.LayoutParams webParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        webView.setLayoutParams(webParams);
+        webView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -116,46 +149,225 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 String meter = prefs.getString(KEY_METER, DEFAULT_METER);
-                String js = "javascript:(function() {" +
-                        "var inputs = document.querySelectorAll('input[type=\"text\"], input[type=\"number\"]');" +
-                        "if(inputs.length > 0 && !inputs[0].value) {" +
-                        "  inputs[0].value = '" + meter + "';" +
-                        "  inputs[0].dispatchEvent(new Event('input', { bubbles: true }));" +
-                        "}" +
-                        "setTimeout(function() {" +
-                        "  AndroidBridge.onPageText(document.body.innerText);" +
-                        "}, 2500);" +
-                        "})()";
+                String js = buildExtractionAndDarkModeJs(meter);
                 view.evaluateJavascript(js, null);
             }
         });
 
-        root.addView(topBar);
+        root.addView(headerBar);
+        root.addView(statsRow);
         root.addView(webView);
         setContentView(root);
 
         webView.loadUrl("https://prepaid.nesco.gov.bd");
     }
 
+    private TextView createStatCard(LinearLayout parent, String title, String valueColorHex) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundColor(Color.parseColor("#252525"));
+        card.setPadding(16, 12, 16, 12);
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        cardParams.setMargins(6, 0, 6, 0);
+        card.setLayoutParams(cardParams);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(Color.parseColor("#9E9E9E"));
+        tvTitle.setTextSize(11);
+
+        TextView tvValue = new TextView(this);
+        tvValue.setText("লোড হচ্ছে...");
+        tvValue.setTextColor(Color.parseColor(valueColorHex));
+        tvValue.setTextSize(13);
+        tvValue.setTypeface(null, Typeface.BOLD);
+        tvValue.setPadding(0, 4, 0, 0);
+
+        card.addView(tvTitle);
+        card.addView(tvValue);
+        parent.addView(card);
+        return tvValue;
+    }
+
     private Button createMiniButton(String text, String hexColor) {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setTextColor(Color.WHITE);
-        btn.setTextSize(12);
+        btn.setTextSize(11);
         btn.setAllCaps(false);
         btn.setBackgroundColor(Color.parseColor(hexColor));
-        btn.setPadding(22, 8, 22, 8);
+        btn.setPadding(18, 6, 18, 6);
         btn.setMinimumHeight(0);
         btn.setMinHeight(0);
         return btn;
     }
 
-    private void updateTopInfo() {
+    private String buildExtractionAndDarkModeJs(String meter) {
+        return "javascript:(function() {" +
+                // Apply Dark Theme CSS to NESCO Portal
+                "if (!document.getElementById('nesco-dark-css')) {" +
+                "  var style = document.createElement('style');" +
+                "  style.id = 'nesco-dark-css';" +
+                "  style.innerHTML = 'body, .container, .card, .panel, .box, table, td, th { background-color: #121212 !important; color: #E0E0E0 !important; border-color: #333 !important; } input, select { background-color: #222 !important; color: #FFF !important; border: 1px solid #444 !important; } th { background-color: #1F2937 !important; }';" +
+                "  document.head.appendChild(style);" +
+                "}" +
+                // Auto-fill meter number and submit if no captcha
+                "var inputs = document.querySelectorAll('input[type=\"text\"], input[type=\"number\"]');" +
+                "if (inputs.length > 0 && !inputs[0].value) {" +
+                "  inputs[0].value = '" + meter + "';" +
+                "  inputs[0].dispatchEvent(new Event('input', { bubbles: true }));" +
+                "  inputs[0].dispatchEvent(new Event('change', { bubbles: true }));" +
+                "  var hasCaptcha = document.body.innerText.toLowerCase().includes('captcha') || inputs.length > 1;" +
+                "  if (!hasCaptcha) {" +
+                "    var btn = document.querySelector('button[type=\"submit\"], input[type=\"submit\"]');" +
+                "    if (btn) btn.click();" +
+                "  }" +
+                "}" +
+                // Extract Balance, Daily Usage & All Charges from Tables
+                "function parsePortalData() {" +
+                "  var text = document.body.innerText || '';" +
+                "  var balMatch = text.match(/(?:Remaining|Balance|অবশিষ্ট)[^0-9\\-]*([0-9]+\\.[0-9]{2})/i);" +
+                "  var balance = balMatch ? balMatch[1] : '';" +
+                "  var dailyRows = [];" +
+                "  var chargeRows = [];" +
+                "  var tables = document.querySelectorAll('table');" +
+                "  tables.forEach(function(tbl) {" +
+                "    var headerText = (tbl.innerText || '').toLowerCase();" +
+                "    var rows = tbl.querySelectorAll('tr');" +
+                "    rows.forEach(function(tr, idx) {" +
+                "      if (idx === 0) return;" +
+                "      var cols = Array.from(tr.querySelectorAll('td, th')).map(function(c){ return c.innerText.trim().replace(/\\s+/g, ' '); });" +
+                "      if (cols.length >= 2) {" +
+                "        if (headerText.includes('vat') || headerText.includes('demand') || headerText.includes('recharge') || headerText.includes('token') || headerText.includes('rent')) {" +
+                "          chargeRows.push(cols.join(' | '));" +
+                "        } else if (headerText.includes('kwh') || headerText.includes('unit') || headerText.includes('consumption') || headerText.includes('date')) {" +
+                "          dailyRows.push(cols.join(' | '));" +
+                "        }" +
+                "      }" +
+                "    });" +
+                "  });" +
+                "  var payload = JSON.stringify({ balance: balance, daily: dailyRows.slice(0, 15), charges: chargeRows.slice(0, 10) });" +
+                "  AndroidBridge.onPortalData(payload);" +
+                "}" +
+                "setTimeout(parsePortalData, 2000);" +
+                "setTimeout(parsePortalData, 5000);" +
+                "})()";
+    }
+
+    private void updateDashboardUI() {
         String meter = prefs.getString(KEY_METER, DEFAULT_METER);
-        float lastBal = prefs.getFloat(KEY_LAST_BAL, -1f);
         float limit = prefs.getFloat(KEY_LIMIT, 150f);
-        String balText = (lastBal >= 0) ? String.format("%.2f ৳", lastBal) : "চেক করুন";
-        tvInfo.setText("মিটার: " + meter + "\nব্যালেন্স: " + balText + " | অ্যালার্ট: <" + (int) limit + "৳");
+        float lastBal = prefs.getFloat(KEY_LAST_BAL, -1f);
+
+        tvSubInfo.setText("মিটার: " + meter + " (অ্যালার্ট <" + (int) limit + "৳)");
+
+        if (lastBal >= 0) {
+            tvBalanceVal.setText(String.format(Locale.US, "%.2f ৳", lastBal));
+        } else {
+            tvBalanceVal.setText("সাবমিট করুন");
+        }
+
+        // Daily Usage Calculation (from portal table or tracked balance drop)
+        String dailyStr = prefs.getString(KEY_DAILY_USAGE, "");
+        if (!dailyStr.isEmpty()) {
+            tvDailyVal.setText(dailyStr);
+        } else {
+            float firstBal = prefs.getFloat(KEY_FIRST_BAL, -1f);
+            long firstTime = prefs.getLong(KEY_FIRST_TIME, 0L);
+            if (firstBal > lastBal && lastBal >= 0 && firstTime > 0) {
+                double days = (System.currentTimeMillis() - firstTime) / (1000.0 * 60 * 60 * 24);
+                if (days >= 0.25) {
+                    double perDay = (firstBal - lastBal) / days;
+                    int estDays = perDay > 0 ? (int) (lastBal / perDay) : 0;
+                    tvDailyVal.setText(String.format(Locale.US, "~%.1f ৳/দিন (%d দিন)", perDay, estDays));
+                } else {
+                    tvDailyVal.setText("হিসাব চলছে...");
+                }
+            } else {
+                tvDailyVal.setText("পোর্টাল দেখুন");
+            }
+        }
+
+        // Latest Charge Summary
+        try {
+            JSONArray charges = new JSONArray(prefs.getString(KEY_CHARGES_JSON, "[]"));
+            if (charges.length() > 0) {
+                String latest = charges.getString(0);
+                tvChargeVal.setText(latest.length() > 22 ? latest.substring(0, 22) + "..." : latest);
+            } else {
+                tvChargeVal.setText("৫% ভ্যাট + ফিক্সড");
+            }
+        } catch (Exception e) {
+            tvChargeVal.setText("৫% ভ্যাট + ফিক্সড");
+        }
+    }
+
+    private void showChargesAndUsageDialog() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.parseColor("#1A1A1A"));
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(36, 28, 36, 28);
+
+        TextView tvContent = new TextView(this);
+        tvContent.setTextColor(Color.parseColor("#E0E0E0"));
+        tvContent.setTextSize(13);
+        tvContent.setLineSpacing(6f, 1.1f);
+
+        StringBuilder sb = new StringBuilder();
+        float lastBal = prefs.getFloat(KEY_LAST_BAL, -1f);
+        sb.append("• বর্তমান অবশিষ্ট ব্যালেন্স: ")
+          .append(lastBal >= 0 ? String.format(Locale.US, "%.2f টাকা", lastBal) : "পোর্টালে লোড হয়নি")
+          .append("\n\n");
+
+        // 1. Extracted Charges from Portal
+        sb.append("━━ পোর্টালের রিচার্জ ও সকল চার্জ ━━\n");
+        try {
+            JSONArray charges = new JSONArray(prefs.getString(KEY_CHARGES_JSON, "[]"));
+            if (charges.length() > 0) {
+                for (int i = 0; i < charges.length(); i++) {
+                    sb.append(i + 1).append(". ").append(charges.getString(i)).append("\n");
+                }
+            } else {
+                sb.append("পোর্টালে আপনার মিটার নম্বর সাবমিট হলে সর্বশেষ রিচার্জের ভ্যাট, ডিমান্ড চার্জ, মিটার ভাড়া ও টোকেন এখানে অটোমেটিক সেভ হবে।\n");
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 2. Extracted Daily Usage from Portal
+        sb.append("\n━━ দৈনিক ব্যবহার (Daily Usage) ━━\n");
+        try {
+            JSONArray daily = new JSONArray(prefs.getString(KEY_DAILY_JSON, "[]"));
+            if (daily.length() > 0) {
+                for (int i = 0; i < daily.length(); i++) {
+                    sb.append("• ").append(daily.getString(i)).append("\n");
+                }
+            } else {
+                sb.append("পোর্টালে দৈনিক খরচের টেবিল ওপেন করলে প্রতিদিনের ইউনিট ও টাকার হিসাব এখানে দেখা যাবে।\n");
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 3. Standard NESCO Charge Structure
+        sb.append("\n━━ নেসকো নির্ধারিত মাসিক ও রিচার্জ চার্জ ━━\n")
+          .append("• সরকারি ভ্যাট: প্রতিটি রিচার্জে ৫%\n")
+          .append("• প্রিপেইড রিবেট: নিট বিলে ০.৫% ছাড়\n")
+          .append("• ডিমান্ড চার্জ (মাসে একবার): ৪২ টাকা / প্রতি কিলোওয়াট\n")
+          .append("  (১ kW = ৪২৳, ২ kW = ৮৪৳, ৩ kW = ১২৬৳)\n")
+          .append("• সিঙ্গেল ফেজ মিটার ভাড়া (মাসে একবার): ৪০ টাকা\n");
+
+        tvContent.setText(sb.toString());
+        container.addView(tvContent);
+        scroll.addView(container);
+
+        new AlertDialog.Builder(this)
+                .setTitle("দৈনিক ব্যবহার ও সকল চার্জ")
+                .setView(scroll)
+                .setPositiveButton("ঠিক আছে", null)
+                .setNeutralButton("পোর্টাল রিফ্রেশ", (d, w) -> webView.reload())
+                .show();
     }
 
     private void showSettingsDialog() {
@@ -188,7 +400,7 @@ public class MainActivity extends Activity {
                     if (!l.isEmpty()) {
                         prefs.edit().putFloat(KEY_LIMIT, Float.parseFloat(l)).apply();
                     }
-                    updateTopInfo();
+                    updateDashboardUI();
                     webView.reload();
                 })
                 .setNegativeButton("বাতিল", null)
@@ -235,17 +447,40 @@ public class MainActivity extends Activity {
 
     private class NescoJsBridge {
         @JavascriptInterface
-        public void onPageText(String text) {
-            if (text == null) return;
-            Pattern p = Pattern.compile("(?:Remaining|Balance|অবশিষ্ট)[^0-9\\-]*([0-9]+\\.[0-9]{2})", Pattern.CASE_INSENSITIVE);
-            Matcher m = p.matcher(text);
-            if (m.find()) {
-                try {
-                    float bal = Float.parseFloat(m.group(1));
-                    prefs.edit().putFloat(KEY_LAST_BAL, bal).apply();
-                    runOnUiThread(() -> updateTopInfo());
-                } catch (Exception ignored) {
+        public void onPortalData(String jsonStr) {
+            if (jsonStr == null || jsonStr.isEmpty()) return;
+            try {
+                JSONObject obj = new JSONObject(jsonStr);
+                SharedPreferences.Editor editor = prefs.edit();
+
+                String balStr = obj.optString("balance", "");
+                if (!balStr.isEmpty()) {
+                    float bal = Float.parseFloat(balStr);
+                    editor.putFloat(KEY_LAST_BAL, bal);
+                    if (!prefs.contains(KEY_FIRST_BAL) || prefs.getFloat(KEY_FIRST_BAL, -1f) < bal) {
+                        editor.putFloat(KEY_FIRST_BAL, bal);
+                        editor.putLong(KEY_FIRST_TIME, System.currentTimeMillis());
+                    }
                 }
+
+                JSONArray dailyArr = obj.optJSONArray("daily");
+                if (dailyArr != null && dailyArr.length() > 0) {
+                    editor.putString(KEY_DAILY_JSON, dailyArr.toString());
+                    String firstRow = dailyArr.getString(0);
+                    String[] parts = firstRow.split("\\|");
+                    if (parts.length >= 2) {
+                        editor.putString(KEY_DAILY_USAGE, parts[parts.length - 1].trim());
+                    }
+                }
+
+                JSONArray chargesArr = obj.optJSONArray("charges");
+                if (chargesArr != null && chargesArr.length() > 0) {
+                    editor.putString(KEY_CHARGES_JSON, chargesArr.toString());
+                }
+
+                editor.apply();
+                runOnUiThread(() -> updateDashboardUI());
+            } catch (Exception ignored) {
             }
         }
     }
