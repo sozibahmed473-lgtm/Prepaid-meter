@@ -2,9 +2,13 @@ package com.msalabbd.nescometer;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -26,18 +30,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import androidx.work.ExistingPeriodicWorkPolicy;
-import androidx.work.PeriodicWorkRequest;
-import androidx.work.WorkManager;
-
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends Activity {
 
     public static final String PREFS_NAME = "NescoPrefs";
     public static final String KEY_METER = "meter_no";
@@ -69,12 +65,10 @@ public class MainActivity extends AppCompatActivity {
             copyAndOpenBkash();
         }
 
-        // Minimalist Dark Layout
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#121212"));
 
-        // Compact Top Bar
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setBackgroundColor(Color.parseColor("#1E1E1E"));
@@ -103,7 +97,6 @@ public class MainActivity extends AppCompatActivity {
         topBar.addView(btnSettings);
         topBar.addView(btnRecharge);
 
-        // WebView Setup
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#121212"));
         LinearLayout.LayoutParams webParams = new LinearLayout.LayoutParams(
@@ -220,23 +213,24 @@ public class MainActivity extends AppCompatActivity {
 
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this,
-                        new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
             }
         }
     }
 
     private void scheduleBackgroundCheck() {
-        PeriodicWorkRequest workRequest = new PeriodicWorkRequest.Builder(
-                BalanceCheckWorker.class, 6, TimeUnit.HOURS)
-                .build();
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-                "NescoBalanceMonitor",
-                ExistingPeriodicWorkPolicy.KEEP,
-                workRequest
-        );
+        JobScheduler scheduler = (JobScheduler) getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (scheduler != null) {
+            ComponentName componentName = new ComponentName(this, BalanceCheckService.class);
+            JobInfo jobInfo = new JobInfo.Builder(781, componentName)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(6 * 60 * 60 * 1000L)
+                    .setPersisted(true)
+                    .build();
+            scheduler.schedule(jobInfo);
+        }
     }
 
     private class NescoJsBridge {
@@ -256,6 +250,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
         if (webView.canGoBack()) {
